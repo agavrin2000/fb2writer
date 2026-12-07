@@ -71,6 +71,7 @@
 	<ItemGroup>
 		<PackageReference Include="Photino.NET" Version="4.0.16" />
 		<PackageReference Include="EpubCore" Version="1.6.2" />
+		<PackageReference Include="System.Text.Encoding.CodePages" Version="10.0.0" />
 	</ItemGroup>
 
 	<ItemGroup>

@@ -26,7 +26,11 @@ public class MessageHub(PhotinoWindow window, FileService fileService, string? i
     /// Инициализируется папкой "Мои документы".
     /// </summary>
     private string? _lastUsedPath = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-    
+
+
+    /// <summary>
+    /// Обработчик входящих сообщений.
+    /// </summary>
     public void Handle(object? sender, string message)
     {
         _ = HandleAsync(sender, message);
@@ -48,33 +52,37 @@ public class MessageHub(PhotinoWindow window, FileService fileService, string? i
 
             string command = root.GetProperty("type").GetString() ?? "";
 
+            if (string.IsNullOrWhiteSpace(command))
+            {
+                Console.WriteLine("[C# Empty Command received]");
+                return;
+            }
             root.TryGetProperty("payload", out JsonElement payload);
 
             switch (command)
             {
                 case "app-ready":
-                    await HandleAppReady();
+                    await HandleAppReady().ConfigureAwait(false);
                     break;
 
                 case "open-file":
-                    await HandleOpenFile();
+                    await HandleOpenFile().ConfigureAwait(false);
                     break;
 
                 case "save-file":
-                    await HandleSaveFile(payload);
+                    await HandleSaveFile(payload).ConfigureAwait(false);
                     break;
 
                 case "export-epub":
-                    await HandleEpubExport(payload);
+                    await HandleEpubExport(payload).ConfigureAwait(false);
                     break;
 
                 case "select-image":
-                    await HandleSelectImage(payload);
+                    await HandleSelectImage(payload).ConfigureAwait(false);
                     break;
 
                 case "close-app":
-                    CanClose = true;
-                    window.Close();
+                    HandleCloseApp();
                     break;
 
                 case "set-file-name":
@@ -100,8 +108,7 @@ public class MessageHub(PhotinoWindow window, FileService fileService, string? i
     private async Task HandleAppReady()
     {
         // 1. Инфо о приложении
-        var appDetails = new AppDetails(AppInfo.FriendlyName, AppInfo.Version);
-        Emit("app-info", appDetails);
+        Emit("app-info", new AppDetails(AppInfo.FriendlyName, AppInfo.Version));
 
         // 2. Открытие переданного файла
         if (!string.IsNullOrEmpty(initialFile))
@@ -122,7 +129,12 @@ public class MessageHub(PhotinoWindow window, FileService fileService, string? i
     /// </summary>
     private async Task HandleOpenFile()
     {
-        string? path = await ChooseFileAsync("Выберите книгу", [("Книги FB2", ["fb2", "fb2.zip"]), ("Все файлы", ["*"])], "open");
+        string? path = await ChooseFileAsync(
+            "Выберите книгу",
+            [("Книги FB2", ["fb2", "fb2.zip"]), ("Все файлы", ["*"])],
+            "open"
+        ).ConfigureAwait(false);
+
         if (string.IsNullOrEmpty(path))
         {
             Emit("cancel-loading");
@@ -130,7 +142,7 @@ public class MessageHub(PhotinoWindow window, FileService fileService, string? i
         }
 
         Emit("start-loading", Path.GetFileName(path));
-        Emit("fb2-content", await fileService.LoadFileByPathAsync(path));
+        Emit("fb2-content", await fileService.LoadFileByPathAsync(path).ConfigureAwait(false));
         UpdateWindowTitle(path);
     }
 
@@ -142,15 +154,18 @@ public class MessageHub(PhotinoWindow window, FileService fileService, string? i
     /// <param name="payload">JSON-элемент с данными для сохранения, включая содержимое и опциональный путь.</param>
     private async Task HandleSaveFile(JsonElement payload)
     {
-        if (payload.ValueKind == JsonValueKind.Null || payload.ValueKind == JsonValueKind.Undefined)
-            return;
+        if (IsNullOrEmptyPayload(payload)) return;
+
         string? localPath = payload.TryGetProperty("filePath", out var p) ? p.GetString() : null;
 
         if (string.IsNullOrEmpty(localPath))
         {
-            //localPath = await ChooseFileAsync("Сохранить книгу", [("Электронные книги FB2", ["fb2"]), ("Сжатые книги FB2 (ZIP)", ["fb2.zip"])], "save");
-            localPath = await ChooseFileAsync("Сохранить книгу", [("Электронные книги FB2",["fb2","fb2.zip"])], "save");
-            
+            localPath = await ChooseFileAsync(
+                "Сохранить книгу",
+                [("Электронные книги FB2", ["fb2", "fb2.zip"])],
+                "save"
+            ).ConfigureAwait(false);
+
             if (string.IsNullOrEmpty(localPath))
             {
                 Emit("cancel-loading");
@@ -158,9 +173,8 @@ public class MessageHub(PhotinoWindow window, FileService fileService, string? i
             }
         }
 
-        string fileName = Path.GetFileName(localPath);
-        Emit("start-saving", fileName);
-        await fileService.SaveFileAsync(payload, localPath);
+        Emit("start-saving", Path.GetFileName(localPath));
+        await fileService.SaveFileAsync(payload, localPath).ConfigureAwait(false);
         UpdateWindowTitle(localPath);
         Emit("save-success", localPath);
     }
@@ -173,19 +187,22 @@ public class MessageHub(PhotinoWindow window, FileService fileService, string? i
     /// <param name="payload">JSON-элемент с данными для сохранения, включая содержимое и опциональный путь.</param>
     private async Task HandleEpubExport(JsonElement payload)
     {
-        if (payload.ValueKind == JsonValueKind.Null || payload.ValueKind == JsonValueKind.Undefined)
-            return;
+        if (IsNullOrEmptyPayload(payload)) return;
 
-        var localPath = await ChooseFileAsync("Экспорт в EPUB", [("Книги EPUB", ["epub"])], "save");
+        string? localPath = await ChooseFileAsync(
+            "Экспорт в EPUB",
+            [("Книги EPUB", ["epub"])],
+            "save"
+        ).ConfigureAwait(false);
+
         if (string.IsNullOrEmpty(localPath))
         {
             Emit("cancel-loading");
             return;
         }
 
-        string fileName = Path.GetFileName(localPath);
-        Emit("start-exporting", fileName);
-        await fileService.ExportEpubAsync(payload, localPath);
+        Emit("start-exporting", Path.GetFileName(localPath));
+        await fileService.ExportEpubAsync(payload, localPath).ConfigureAwait(false);
         Emit("cancel-loading");
     }
 
@@ -197,23 +214,36 @@ public class MessageHub(PhotinoWindow window, FileService fileService, string? i
     /// <param name="payload">JSON-элемент с параметрами вставки изображения (например, тип отображения).</param>
     private async Task HandleSelectImage(JsonElement payload)
     {
-        if (payload.ValueKind == JsonValueKind.Null || payload.ValueKind == JsonValueKind.Undefined)
-            return;
+        if (IsNullOrEmptyPayload(payload)) return;
 
         string displayType = payload.TryGetProperty("type", out var t) == true
             ? t.GetString() ?? "block"
             : "block";
 
-        string? path = await ChooseFileAsync("Выберите изображение", [("Изображения", ["jpg", "jpeg", "png"])], "open");
+        string? path = await ChooseFileAsync(
+            "Выберите изображение",
+            [("Изображения", ["jpg", "jpeg", "png"])],
+            "open"
+        ).ConfigureAwait(false);
+
         if (string.IsNullOrEmpty(path))
         {
             Emit("cancel-loading");
             return;
         }
 
-        string data = await FileService.SelectImageAsync(path);
+        string data = await FileService.SelectImageAsync(path).ConfigureAwait(false); ;
         var info = new ImageInfoMessage(data, displayType, $"#{Guid.NewGuid()}");
         Emit("image-selected", info);
+    }
+
+    /// <summary>
+    /// Обрабатывает команду "close-app" — запрос на закрытие приложения.
+    /// </summary>
+    private void HandleCloseApp()
+    {
+        CanClose = true;
+        window.Close();
     }
 
     /// <summary>
@@ -233,79 +263,110 @@ public class MessageHub(PhotinoWindow window, FileService fileService, string? i
     /// <returns>Полный путь к выбранному файлу или <see langword="null"/>, если выбор отменён.</returns>
     private async Task<string?> ChooseFileAsync(string title, (string Name, string[] Extensions)[] filters, string dialogType)
     {
-        string? localPath = null;
-
         if (dialogType == "save")
         {
-            localPath = await window.ShowSaveFileAsync(
-                title: title,
-                defaultPath: _lastUsedPath,
-                filters: filters
-            );
-
-            if (!string.IsNullOrEmpty(localPath))
-            {
-                // Подготавливаем список разрешенных расширений (сортируем по длине: .fb2.zip -> .zip)
-                var validExtensions = filters
-                    .SelectMany(f => f.Extensions)
-                    .Select(ext => ext.StartsWith('.') ? ext : "." + ext)
-                    .OrderByDescending(ext => ext.Length)
-                    .ToList();
-
-                // 2. Проверяем, совпадает ли финал пути с каким-то из разрешенных расширений
-                string? matchedExtension = validExtensions
-                    .FirstOrDefault(ext => localPath.EndsWith(ext, StringComparison.OrdinalIgnoreCase));
-
-                // Расширение чужое (не из списка) или отсутствует
-                if (matchedExtension == null)
-                {
-                    // Вместо опасного цикла проверяем, заканчивается ли файл на ЛЮБОЕ расширение (.txt, .mp3 и т.д.)
-                    string currentExt = Path.GetExtension(localPath);
-
-                    // Если расширение есть и оно не пустое (избегаем багов с точкой на конце "file.")
-                    if (!string.IsNullOrWhiteSpace(currentExt) && currentExt.Length > 1)
-                    {
-                        // Отрезаем ровно текущее чужое расширение, сохраняя точки в середине имени файла
-                        localPath = localPath[..^currentExt.Length];
-                    }
-
-                    // Убираем случайную точку на конце, если пользователь ее оставил (например, "book.")
-                    localPath = localPath.TrimEnd('.');
-
-                    // Дописываем дефолтное расширение из фильтра
-                    if (validExtensions.Count > 0)
-                    {
-                        localPath += validExtensions[^1];
-                    }
-                }
-            }
-        }
-        else // Диалог типа "open"
-        {
-            string[] result = await window.ShowOpenFileAsync(
-                title: title,
-                defaultPath: _lastUsedPath,
-                multiSelect: false,
-                filters: filters
-            );
-            localPath = result?.FirstOrDefault();
+            return await HandleSaveDialog(title, filters).ConfigureAwait(false);
         }
 
-        // Сохранение пути для обоих типов диалогов
+        return await HandleOpenDialog(title, filters).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Асинхронно отображает диалог сохранения файла, обрабатывает результат и корректирует расширение.
+    /// </summary>
+    /// <param name="title">Заголовок окна диалога.</param>
+    /// <param name="filters">Массив разрешённых расширений файлов.</param>
+    /// <returns>Полный путь к выбранному файлу или <see langword="null"/>, если диалог отменён.</returns>
+    private async Task<string?> HandleSaveDialog(string title, (string Name, string[] Extensions)[] filters)
+    {
+        string? localPath = await window.ShowSaveFileAsync(
+            title: title, defaultPath: _lastUsedPath, filters: filters
+        ).ConfigureAwait(false);
+
+        if (string.IsNullOrEmpty(localPath)) return null;
+
+        localPath = FixExtension(localPath, filters);
+        UpdateLastUsedPath(localPath);
+        return localPath;
+    }
+
+    /// <summary>
+    /// Асинхронно отображает диалог открытия файла и обновляет историю директорий.
+    /// </summary>
+    /// <param name="title">Заголовок окна диалога.</param>
+    /// <param name="filters">Массив разрешённых расширений файлов.</param>
+    /// <returns>Полный путь к выбранному файлу или <see langword="null"/>, если диалог отменён.</returns>
+    private async Task<string?> HandleOpenDialog(string title, (string Name, string[] Extensions)[] filters)
+    {
+        string[] result = await window.ShowOpenFileAsync(
+            title: title, defaultPath: _lastUsedPath, multiSelect: false, filters: filters
+        ).ConfigureAwait(false);
+
+        string? localPath = result?.FirstOrDefault();
         if (!string.IsNullOrEmpty(localPath))
         {
-            try
-            {
-                _lastUsedPath = Path.GetDirectoryName(localPath);
-            }
-            catch
-            {
-                // Защита на случай некорректных путей ОС
-            }
+            UpdateLastUsedPath(localPath);
         }
 
         return localPath;
     }
+
+    /// <summary>
+    /// Проверяет расширение файла на соответствие разрешённым фильтрам.
+    /// Если расширение отсутствует или не входит в список допустимых, оно заменяется на первое из списка.
+    /// </summary>
+    /// <param name="localPath">Исходный путь к файлу.</param>
+    /// <param name="filters">Массив разрешённых расширений файлов.</param>
+    /// <returns>Путь с гарантированно валидным расширением.</returns>
+    private static string FixExtension(string localPath, (string Name, string[] Extensions)[] filters)
+    {
+        var validExtensions = filters
+            .SelectMany(f => f.Extensions)
+            .Select(ext => ext.StartsWith('.') ? ext : "." + ext)
+            .OrderByDescending(ext => ext.Length)
+            .ToList();
+
+        if (validExtensions.Any(ext => localPath.EndsWith(ext, StringComparison.OrdinalIgnoreCase)))
+            return localPath;
+
+        string currentExt = Path.GetExtension(localPath);
+        if (!string.IsNullOrWhiteSpace(currentExt) && currentExt.Length > 1)
+        {
+            localPath = localPath[..^currentExt.Length];
+        }
+
+        localPath = localPath.TrimEnd('.');
+
+        if (validExtensions.Count > 0)
+        {
+            localPath += validExtensions[^1];
+        }
+
+        return localPath;
+    }
+
+    /// <summary>
+    /// Сохраняет директорию выбранного файла в кэше <see cref="_lastUsedPath"/> для использования
+    /// в качестве начальной директории при следующем открытии диалога.
+    /// </summary>
+    /// <param name="path">Полный путь к файлу.</param>
+    private void UpdateLastUsedPath(string path)
+    {
+        try
+        {
+            _lastUsedPath = Path.GetDirectoryName(path);
+        }
+        catch
+        {
+            // Защита на случай некорректных путей ОС
+        }
+    }
+
+    /// <summary>
+    /// Проверяет, является ли <see cref="JsonElement"/> пустым (null или undefined).
+    /// </summary>
+    private static bool IsNullOrEmptyPayload(JsonElement payload) =>
+        payload.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined;
 
     /// <summary>
     /// Вспомогательный метод для формирования и отправки JSON-сообщения через событие <see cref="OnMessageEmitted"/>.

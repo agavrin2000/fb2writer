@@ -1,7 +1,6 @@
 using System.Text.Json;
 using System.Text.Encodings.Web;
 using System.Text.Json.Serialization;
-using FB2Writer.Models;
 
 namespace FB2Writer;
 
